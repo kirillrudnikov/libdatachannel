@@ -1083,7 +1083,7 @@ void PeerConnection::populateLocalDescription(Description &description) const {
 }
 
 void PeerConnection::processLocalDescription(Description description) {
-	PLOG_VERBOSE << "Issuing local description: " << description;
+	PLOG_VERBOSE << "Issuing local description";
 
 	if (description.mediaCount() == 0)
 		throw std::logic_error("Local description has no media line");

@@ -143,7 +143,7 @@ void PeerConnection::setLocalDescription(Description::Type type, LocalDescriptio
 		return; // closed
 
 	if (init.iceUfrag && init.icePwd) {
-		PLOG_DEBUG << "Setting custom ICE attributes, ufrag=\"" << *init.iceUfrag << "\", pwd=\"" << *init.icePwd << "\"";
+		PLOG_DEBUG << "Setting custom ICE attributes";
 		iceTransport->setIceAttributes(*init.iceUfrag, *init.icePwd);
 	}
 
@@ -184,7 +184,7 @@ void PeerConnection::gatherLocalCandidates(std::vector<IceServer> additionalIceS
 
 void PeerConnection::setRemoteDescription(Description description) {
 	std::unique_lock signalingLock(impl()->signalingMutex);
-	PLOG_VERBOSE << "Setting remote description: " << string(description);
+	PLOG_VERBOSE << "Setting remote description";
 
 	if (description.type() == Description::Type::Rollback) {
 		// This is mostly useless because we accept any offer
