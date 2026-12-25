@@ -209,13 +209,13 @@ void IceTransport::setRemoteDescription(const Description &description) {
 	    description.role() == Description::Role::ActPass)
 		throw std::invalid_argument("Illegal role actpass in remote answer description");
 
-	// RFC 5763: Note that if the answerer uses setup:passive, then the DTLS handshake
-	// will not begin until the answerer is received, which adds additional latency.
-	// setup:active allows the answer and the DTLS handshake to occur in parallel. Thus,
-	// setup:active is RECOMMENDED.
+	// Some browsers answer subsequent actpass offers with active even when the
+	// offerer changes. Take the passive role on the first actpass offer so the
+	// existing DTLS association can be reused without reversing roles.
+	// See https://www.rfc-editor.org/rfc/rfc8842.html#section-5.3
 	if (mRole == Description::Role::ActPass)
-		mRole = description.role() == Description::Role::Active ? Description::Role::Passive
-		                                                        : Description::Role::Active;
+		mRole = description.role() == Description::Role::Passive ? Description::Role::Active
+		                                                         : Description::Role::Passive;
 
 	if (mRole == description.role())
 		throw std::invalid_argument("Incompatible roles with remote description");
@@ -224,6 +224,11 @@ void IceTransport::setRemoteDescription(const Description &description) {
 	if (juice_set_remote_description(mAgent.get(),
 	                                 description.generateApplicationSdp("\r\n").c_str()) < 0)
 		throw std::invalid_argument("Invalid ICE settings from remote SDP");
+}
+
+void IceTransport::endRemoteCandidates() {
+	if (juice_set_remote_gathering_done(mAgent.get()) < 0)
+		throw std::runtime_error("Failed to complete remote candidate gathering");
 }
 
 bool IceTransport::addRemoteCandidate(const Candidate &candidate) {

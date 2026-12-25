@@ -80,6 +80,9 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 	void processLocalCandidate(Candidate candidate);
 	void processRemoteDescription(Description description);
 	void processRemoteCandidate(Candidate candidate);
+#if !USE_NICE
+	void endRemoteCandidates();
+#endif
 	string localBundleMid() const;
 
 	bool negotiationNeeded() const;
@@ -132,6 +135,9 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 	synchronized_callback<shared_ptr<rtc::Track>> trackCallback;
 
 private:
+	void processIceConnected();
+	bool startRemoteLookup(Candidate candidate);
+	void finishRemoteLookup(uint64_t batch, const Candidate *candidate);
 	void dispatchMedia(message_ptr message);
 	void updateTrackSsrcCache(const Description &description);
 
@@ -142,6 +148,10 @@ private:
 	optional<Description> mLocalDescription;
 	optional<Description> mCurrentLocalDescription;
 	mutable std::mutex mLocalDescriptionMutex;
+
+	// Protected by signalingMutex. Lookups can outlive an entire ICE generation.
+	uint64_t mLookupBatch = 0;
+	size_t mPendingRemoteLookups = 0;
 
 	optional<Description> mRemoteDescription;
 	CertificateFingerprint::Algorithm mRemoteFingerprintAlgorithm = CertificateFingerprint::Algorithm::Sha256;

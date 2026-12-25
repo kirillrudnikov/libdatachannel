@@ -28,7 +28,6 @@
 #include <iomanip>
 #include <set>
 #include <sstream>
-#include <thread>
 
 using namespace std::placeholders;
 
@@ -169,8 +168,9 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 						    break;
 					    case IceTransport::State::Connected:
 						    changeIceState(IceState::Connected);
-						    if (remoteDescription())
-							    initDtlsTransport();
+						    // libjuice can hold the ICE lock here. DTLS sends take it in
+						    // the opposite order, so start DTLS outside this callback.
+						    mProcessor.enqueue(&PeerConnection::processIceConnected, locked);
 						    break;
 					    case IceTransport::State::Completed:
 						    changeIceState(IceState::Completed);
@@ -216,6 +216,26 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 		changeState(State::Failed);
 		throw std::runtime_error("ICE transport initialization failed");
 	}
+}
+
+void PeerConnection::processIceConnected() {
+	// ICE may have moved on while this task was queued.
+	auto ice = iceState.load();
+	if (closing || (ice != IceState::Connected && ice != IceState::Completed))
+		return;
+
+	auto remote = remoteDescription();
+	if (!remote)
+		return;
+
+	// An established DTLS association won't signal Connected again after an ICE restart.
+	auto dtls = initDtlsTransport();
+	if (!dtls || dtls->state() != Transport::State::Connected)
+		return;
+
+	auto sctp = getSctpTransport();
+	if (!remote->hasApplication() || (sctp && sctp->state() == Transport::State::Connected))
+		changeState(State::Connected);
 }
 
 shared_ptr<DtlsTransport> PeerConnection::initDtlsTransport() {
@@ -428,14 +448,34 @@ void PeerConnection::endLocalCandidates() {
 		mLocalDescription->endCandidates();
 }
 
+// RFC 8445: A restart changes both ICE credentials, but can reuse candidate addresses.
+// See https://www.rfc-editor.org/rfc/rfc8445.html#section-9
+static bool sameIceGeneration(const Description &a, const Description &b) {
+	return a.iceUfrag() == b.iceUfrag() && a.icePwd() == b.icePwd();
+}
+
 void PeerConnection::rollbackLocalDescription() {
 	PLOG_DEBUG << "Rolling back pending local description";
 
 	std::unique_lock lock(mLocalDescriptionMutex);
 	if (mCurrentLocalDescription) {
 		std::vector<Candidate> existingCandidates;
-		if (mLocalDescription)
+		if (mLocalDescription && sameIceGeneration(*mLocalDescription, *mCurrentLocalDescription)) {
+			if (mLocalDescription->ended())
+				mCurrentLocalDescription->endCandidates();
 			existingCandidates = mLocalDescription->extractCandidates();
+		}
+#if !USE_NICE
+		else if (mCurrentLocalDescription->iceUfrag() && mCurrentLocalDescription->icePwd()) {
+			// Restoring the active credentials can trigger a gathering callback in libjuice.
+			auto ufrag = *mCurrentLocalDescription->iceUfrag();
+			auto pwd = *mCurrentLocalDescription->icePwd();
+			lock.unlock();
+			if (auto ice = getIceTransport())
+				ice->setIceAttributes(std::move(ufrag), std::move(pwd));
+			lock.lock();
+		}
+#endif
 
 		mLocalDescription.emplace(std::move(*mCurrentLocalDescription));
 		mLocalDescription->addCandidates(std::move(existingCandidates));
@@ -973,6 +1013,16 @@ void PeerConnection::validateRemoteDescription(const Description &description) {
 }
 
 void PeerConnection::populateLocalDescription(Description &description) const {
+	// Restart descriptions may already contain candidates without new callbacks.
+	if (config.iceTransportPolicy == TransportPolicy::Relay) {
+		const bool ended = description.ended();
+		for (auto &candidate : description.extractCandidates())
+			if (candidate.type() == Candidate::Type::Relayed)
+				description.addCandidate(std::move(candidate));
+		if (ended)
+			description.endCandidates();
+	}
+
 	const uint16_t localSctpPort = DEFAULT_SCTP_PORT;
 	const size_t localMaxMessageSize =
 	    config.maxMessageSize.value_or(DEFAULT_LOCAL_MAX_MESSAGE_SIZE);
@@ -1097,7 +1147,8 @@ void PeerConnection::processLocalDescription(Description description) {
 
 		std::vector<Candidate> existingCandidates;
 		if (mLocalDescription) {
-			existingCandidates = mLocalDescription->extractCandidates();
+			if (sameIceGeneration(*mLocalDescription, description))
+				existingCandidates = mLocalDescription->extractCandidates();
 			mCurrentLocalDescription.emplace(std::move(*mLocalDescription));
 		}
 
@@ -1182,8 +1233,14 @@ void PeerConnection::processRemoteDescription(Description description) {
 		std::lock_guard lock(mRemoteDescriptionMutex);
 
 		std::vector<Candidate> existingCandidates;
-		if (mRemoteDescription)
+		if (mRemoteDescription && sameIceGeneration(*mRemoteDescription, description)) {
+			if (mRemoteDescription->ended())
+				description.endCandidates();
 			existingCandidates = mRemoteDescription->extractCandidates();
+		} else {
+			++mLookupBatch;
+			mPendingRemoteLookups = 0;
+		}
 
 		mRemoteDescription.emplace(description);
 		mRemoteDescription->addCandidates(std::move(existingCandidates));
@@ -1212,6 +1269,25 @@ void PeerConnection::processRemoteDescription(Description description) {
 		mProcessor.enqueue(&PeerConnection::openTracks, shared_from_this());
 }
 
+#if !USE_NICE
+void PeerConnection::endRemoteCandidates() {
+	auto ice = getIceTransport();
+	if (!ice || closing)
+		return;
+
+	{
+		std::lock_guard lock(mRemoteDescriptionMutex);
+		if (!mRemoteDescription || mRemoteDescription->ended())
+			return;
+		mRemoteDescription->endCandidates();
+	}
+
+	// Deliver the end marker to libjuice after all previously accepted candidates.
+	if (mPendingRemoteLookups == 0)
+		ice->endRemoteCandidates();
+}
+#endif
+
 void PeerConnection::processRemoteCandidate(Candidate candidate) {
 	auto iceTransport = std::atomic_load(&mIceTransport);
 	{
@@ -1227,31 +1303,86 @@ void PeerConnection::processRemoteCandidate(Candidate candidate) {
 			throw std::logic_error("Got a remote candidate without ICE transport");
 		}
 
+		// RFC 8838: Ignore further candidates after end-of-candidates.
+		// See https://www.rfc-editor.org/rfc/rfc8838.html#section-14
+		if (mRemoteDescription->ended())
+			return;
+
 		candidate.hintMid(mRemoteDescription->bundleMid());
 
 		if (mRemoteDescription->hasCandidate(candidate))
-			return; // already in description, ignore
+			return; // already in description
 
 		candidate.resolve(Candidate::ResolveMode::Simple);
+		if (!candidate.isResolved() && !startRemoteLookup(candidate)) {
+			PLOG_DEBUG << "Ignoring remote candidate at the DNS lookup limit";
+			return;
+		}
 		mRemoteDescription->addCandidate(candidate);
 	}
 
-	if (candidate.isResolved()) {
-		iceTransport->addRemoteCandidate(std::move(candidate));
-	} else {
-		// We might need a lookup, do it asynchronously
-		// We don't use the thread pool because we have no control on the timeout
-		if ((iceTransport = std::atomic_load(&mIceTransport))) {
-			weak_ptr<IceTransport> weakIceTransport{iceTransport};
-			std::thread t([weakIceTransport, candidate = std::move(candidate)]() mutable {
-				utils::this_thread::set_name("RTC resolver");
-				if (candidate.resolve(Candidate::ResolveMode::Lookup))
-					if (auto iceTransport = weakIceTransport.lock())
-						iceTransport->addRemoteCandidate(std::move(candidate));
-			});
-			t.detach();
+	if (candidate.isResolved())
+		iceTransport->addRemoteCandidate(candidate);
+}
+
+bool PeerConnection::startRemoteLookup(Candidate candidate) {
+	constexpr size_t maxPending = 8;
+	constexpr auto timeout = std::chrono::seconds(5);
+	if (closing || mPendingRemoteLookups >= maxPending)
+		return false;
+
+	auto weak = weak_from_this();
+	const auto batch = mPendingRemoteLookups ? mLookupBatch : ++mLookupBatch;
+	auto resolve = [weak, batch, candidate = std::move(candidate)]() mutable {
+		{
+			auto pc = weak.lock();
+			if (!pc || pc->closing)
+				return;
+			std::lock_guard lock(pc->signalingMutex);
+			if (batch != pc->mLookupBatch || !pc->mPendingRemoteLookups)
+				return;
 		}
+
+		candidate.resolve(Candidate::ResolveMode::Lookup);
+		if (auto pc = weak.lock())
+			pc->finishRemoteLookup(batch, &candidate);
+	};
+	if (!ThreadPool::enqueueLookup(std::move(resolve)))
+		return false;
+
+	// Bound the wait for end-of-candidates even if the system resolver is stuck.
+	if (++mPendingRemoteLookups == 1) {
+		ThreadPool::Instance().schedule(timeout, [weak, batch] {
+			if (auto pc = weak.lock())
+				pc->finishRemoteLookup(batch, nullptr);
+		});
 	}
+	return true;
+}
+
+void PeerConnection::finishRemoteLookup(uint64_t batch, const Candidate *candidate) {
+	std::lock_guard lock(signalingMutex);
+	if (batch != mLookupBatch || !mPendingRemoteLookups)
+		return;
+
+	if (candidate)
+		--mPendingRemoteLookups;
+	else
+		mPendingRemoteLookups = 0;
+	auto ice = getIceTransport();
+	if (!ice || closing)
+		return;
+
+	if (candidate && candidate->isResolved())
+		ice->addRemoteCandidate(*candidate);
+
+#if !USE_NICE
+	if (mPendingRemoteLookups == 0) {
+		auto remote = remoteDescription();
+		if (remote && remote->ended())
+			ice->endRemoteCandidates();
+	}
+#endif
 }
 
 string PeerConnection::localBundleMid() const {

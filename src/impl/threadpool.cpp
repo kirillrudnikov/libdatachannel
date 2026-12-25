@@ -16,6 +16,34 @@ ThreadPool &ThreadPool::Instance() {
 	return *instance;
 }
 
+ThreadPool &ThreadPool::Resolver() {
+	static auto *instance = new ThreadPool;
+	return *instance;
+}
+
+bool ThreadPool::enqueueLookup(std::function<void()> task) {
+	// getaddrinfo can block indefinitely. Never run it on the transport workers.
+	constexpr int workers = 4;
+	constexpr size_t maxQueued = 64;
+	auto &pool = Resolver();
+	std::lock_guard lock(pool.mMutex);
+	if (pool.mTasks.size() >= maxQueued)
+		return false;
+
+	if (pool.count() == 0)
+		pool.spawn(workers);
+
+	pool.mTasks.push({clock::now(), [task = std::move(task)] {
+		                  try {
+			                  task();
+		                  } catch (const std::exception &e) {
+			                  PLOG_WARNING << "Remote candidate lookup failed: " << e.what();
+		                  }
+	                  }});
+	pool.mTasksCondition.notify_one();
+	return true;
+}
+
 ThreadPool::ThreadPool() {}
 
 ThreadPool::~ThreadPool() {}

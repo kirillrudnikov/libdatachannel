@@ -171,6 +171,8 @@ void Init::doCleanup() {
 
 	PLOG_DEBUG << "Global cleanup";
 
+	ThreadPool::Resolver().join();
+	ThreadPool::Resolver().clear();
 	ThreadPool::Instance().join();
 	ThreadPool::Instance().clear();
 #if RTC_ENABLE_WEBSOCKET

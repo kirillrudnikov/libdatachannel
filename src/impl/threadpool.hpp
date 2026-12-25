@@ -35,6 +35,8 @@ public:
 	using clock = std::chrono::steady_clock;
 
 	static ThreadPool &Instance();
+	static ThreadPool &Resolver();
+	static bool enqueueLookup(std::function<void()> task);
 
 	ThreadPool(const ThreadPool &) = delete;
 	ThreadPool &operator=(const ThreadPool &) = delete;

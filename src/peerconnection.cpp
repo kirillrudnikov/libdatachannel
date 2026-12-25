@@ -80,20 +80,38 @@ bool PeerConnection::hasMedia() const {
 	return local && local->hasAudioOrVideo();
 }
 
+static bool needsGathering(PeerConnection::GatheringState state,
+                           [[maybe_unused]] const Description &local) {
+#if !USE_NICE
+	// A restart on a different network needs fresh STUN/TURN transactions.
+	if (state == PeerConnection::GatheringState::Complete && !local.ended())
+		return true;
+#endif
+	return state == PeerConnection::GatheringState::New;
+}
+
+// RFC 9429: Both setters must have the same rollback semantics.
+// See https://www.rfc-editor.org/rfc/rfc9429.html#section-5.7
+static void rollback(impl::PeerConnection &pc) {
+	using State = PeerConnection::SignalingState;
+	if (pc.signalingState == State::Stable)
+		throw std::logic_error("Cannot roll back stable signaling");
+	// Applying a remote offer already commits its ICE generation in the transport.
+	if (pc.signalingState != State::HaveLocalOffer)
+		throw std::logic_error("Cannot roll back an applied remote description");
+
+	pc.rollbackLocalDescription();
+	pc.changeSignalingState(State::Stable);
+}
+
 void PeerConnection::setLocalDescription(Description::Type type, LocalDescriptionInit init) {
 	std::unique_lock signalingLock(impl()->signalingMutex);
 	PLOG_VERBOSE << "Setting local description, type=" << Description::typeToString(type);
 
 	SignalingState signalingState = impl()->signalingState.load();
 
-	if (type == Description::Type::Rollback) {
-		if (signalingState == SignalingState::HaveLocalOffer ||
-		    signalingState == SignalingState::HaveLocalPranswer) {
-			impl()->rollbackLocalDescription();
-			impl()->changeSignalingState(SignalingState::Stable);
-		}
-		return;
-	}
+	if (type == Description::Type::Rollback)
+		return rollback(*impl());
 
 	// Guess the description type if unspecified
 	if (type == Description::Type::Unspec) {
@@ -154,6 +172,7 @@ void PeerConnection::setLocalDescription(Description::Type type, LocalDescriptio
 	if (local.mediaCount() == 0)
 		throw std::runtime_error("No DataChannel or Track to negotiate");
 
+	const bool gather = needsGathering(impl()->gatheringState, local);
 	impl()->processLocalDescription(std::move(local));
 
 	impl()->changeSignalingState(newSignalingState);
@@ -165,17 +184,18 @@ void PeerConnection::setLocalDescription(Description::Type type, LocalDescriptio
 			setLocalDescription(Description::Type::Offer);
 	}
 
-	if (impl()->gatheringState == GatheringState::New && !impl()->config.disableAutoGathering) {
+	if (gather && !impl()->config.disableAutoGathering) {
 		iceTransport->gatherLocalCandidates(impl()->localBundleMid());
 	}
 }
 
 void PeerConnection::gatherLocalCandidates(std::vector<IceServer> additionalIceServers) {
 	auto iceTransport = impl()->getIceTransport();
-	if (!iceTransport || !localDescription())
+	auto local = localDescription();
+	if (!iceTransport || !local)
 		throw std::logic_error("Local description has not been set before gathering");
 
-	if (impl()->gatheringState == GatheringState::New) {
+	if (needsGathering(impl()->gatheringState, *local)) {
 		iceTransport->gatherLocalCandidates(impl()->localBundleMid(), additionalIceServers);
 	} else {
 		PLOG_WARNING << "Candidates gathering already started";
@@ -186,12 +206,8 @@ void PeerConnection::setRemoteDescription(Description description) {
 	std::unique_lock signalingLock(impl()->signalingMutex);
 	PLOG_VERBOSE << "Setting remote description";
 
-	if (description.type() == Description::Type::Rollback) {
-		// This is mostly useless because we accept any offer
-		PLOG_VERBOSE << "Rolling back pending remote description";
-		impl()->changeSignalingState(SignalingState::Stable);
-		return;
-	}
+	if (description.type() == Description::Type::Rollback)
+		return rollback(*impl());
 
 	impl()->validateRemoteDescription(description);
 
@@ -253,7 +269,13 @@ void PeerConnection::setRemoteDescription(Description description) {
 	}
 	}
 
-	// Candidates will be added at the end, extract them for now
+#if !USE_NICE
+	// extractCandidates clears the end marker. Forward it only for a complete restart SDP.
+	const auto previous = impl()->remoteDescription();
+	const bool completeRestart = description.ended() && previous &&
+	                             previous->iceUfrag() != description.iceUfrag() &&
+	                             previous->icePwd() != description.icePwd();
+#endif
 	auto remoteCandidates = description.extractCandidates();
 
 	auto iceTransport = impl()->initIceTransport();
@@ -264,10 +286,15 @@ void PeerConnection::setRemoteDescription(Description description) {
 
 	impl()->processRemoteDescription(std::move(description));
 	impl()->changeSignalingState(newSignalingState);
-	signalingLock.unlock();
 
-	for (const auto &candidate : remoteCandidates)
-		addRemoteCandidate(candidate);
+	// Keep the description and its candidates in the same signaling transaction.
+	for (auto &candidate : remoteCandidates)
+		impl()->processRemoteCandidate(std::move(candidate));
+#if !USE_NICE
+	if (completeRestart)
+		impl()->endRemoteCandidates();
+#endif
+	signalingLock.unlock();
 
 	if (!impl()->config.disableAutoNegotiation) {
 		switch (newSignalingState) {
