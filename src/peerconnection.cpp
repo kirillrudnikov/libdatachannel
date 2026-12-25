@@ -270,11 +270,8 @@ void PeerConnection::setRemoteDescription(Description description) {
 	}
 
 #if !USE_NICE
-	// extractCandidates clears the end marker. Forward it only for a complete restart SDP.
-	const auto previous = impl()->remoteDescription();
-	const bool completeRestart = description.ended() && previous &&
-	                             previous->iceUfrag() != description.iceUfrag() &&
-	                             previous->icePwd() != description.icePwd();
+	// extractCandidates clears the end marker. Deliver it after the candidates.
+	const bool complete = description.ended();
 #endif
 	auto remoteCandidates = description.extractCandidates();
 
@@ -291,7 +288,7 @@ void PeerConnection::setRemoteDescription(Description description) {
 	for (auto &candidate : remoteCandidates)
 		impl()->processRemoteCandidate(std::move(candidate));
 #if !USE_NICE
-	if (completeRestart)
+	if (complete)
 		impl()->endRemoteCandidates();
 #endif
 	signalingLock.unlock();
@@ -319,6 +316,22 @@ void PeerConnection::addRemoteCandidate(Candidate candidate) {
 	std::unique_lock signalingLock(impl()->signalingMutex);
 	PLOG_VERBOSE << "Adding remote candidate: " << string(candidate);
 	impl()->processRemoteCandidate(std::move(candidate));
+}
+
+void PeerConnection::finishRemoteCandidates([[maybe_unused]] const string &ufrag) {
+#if !USE_NICE
+	std::lock_guard lock(impl()->signalingMutex);
+	if (impl()->closing)
+		throw std::logic_error("PeerConnection is closed");
+
+	auto remote = impl()->remoteDescription();
+	if (!remote || ufrag.empty() || remote->iceUfrag() != ufrag)
+		throw std::invalid_argument("Stale or missing ICE generation");
+
+	impl()->endRemoteCandidates();
+#else
+	throw std::logic_error("Explicit end-of-candidates requires libjuice");
+#endif
 }
 
 Description PeerConnection::createOffer() {

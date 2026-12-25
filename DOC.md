@@ -275,6 +275,27 @@ The Peer Connection must have a remote description set.
 
 Return value: `RTC_ERR_SUCCESS` or a negative error code
 
+#### rtcFinishRemoteCandidates
+
+```
+int rtcFinishRemoteCandidates(int pc, const char *ufrag)
+```
+
+Reports end-of-candidates for the current bundled ICE generation with libjuice.
+
+- `pc`: the Peer Connection identifier
+- `ufrag`: the nonempty ICE username fragment from the remote description
+
+Set the remote description first. Deliver candidates in order with
+`rtcAddRemoteCandidate` before signaling the end. Filter stale candidates in the
+application, since that function does not take a generation identifier.
+Repeating the end marker succeeds. Further candidates are ignored until an ICE
+restart. Pending DNS lookups finish before the ICE agent receives the end marker.
+An incorrect fragment leaves the current generation unchanged.
+
+Returns `RTC_ERR_SUCCESS` on success or a negative error code for a missing or
+stale generation, a closed connection, or an unsupported backend.
+
 #### rtcGetLocalDescription
 
 ```

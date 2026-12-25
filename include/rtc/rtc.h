@@ -235,6 +235,7 @@ RTC_C_EXPORT int rtcSetLocalDescriptionEx(int pc, const char *type,
                                           const rtcLocalDescriptionInit *init);
 RTC_C_EXPORT int rtcSetRemoteDescription(int pc, const char *sdp, const char *type);
 RTC_C_EXPORT int rtcAddRemoteCandidate(int pc, const char *cand, const char *mid);
+RTC_C_EXPORT int rtcFinishRemoteCandidates(int pc, const char *ufrag);
 
 RTC_C_EXPORT int rtcGetLocalDescription(int pc, char *buffer, int size);
 RTC_C_EXPORT int rtcGetRemoteDescription(int pc, char *buffer, int size);

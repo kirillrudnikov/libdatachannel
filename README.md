@@ -113,6 +113,16 @@ these limits. After five seconds the batch stops delaying end-of-candidates
 and late results are discarded. System DNS calls already running cannot be
 interrupted portably and can delay global cleanup.
 
+### Trickle remote candidates during a restart
+
+Alternatively, exchange SDP without candidates or an end marker. Deliver each
+candidate for the current generation with `addRemoteCandidate`. Once all
+candidates have been signaled, call `finishRemoteCandidates(remoteUfrag)`
+(C API: [rtcFinishRemoteCandidates](DOC.md#rtcfinishremotecandidates)).
+Serialize signaling and filter stale candidates by generation before delivery.
+The explicit end marker requires bundled libjuice. DNS lookups for candidates
+received before the marker can complete asynchronously.
+
 ### Observe the PeerConnection state
 
 ```cpp

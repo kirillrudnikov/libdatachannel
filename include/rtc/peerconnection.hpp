@@ -100,6 +100,7 @@ public:
 	void gatherLocalCandidates(std::vector<IceServer> additionalIceServers = {});
 	void setRemoteDescription(Description description);
 	void addRemoteCandidate(Candidate candidate);
+	void finishRemoteCandidates(const string &ufrag);
 
 	// For specific use cases only
 	Description createOffer();

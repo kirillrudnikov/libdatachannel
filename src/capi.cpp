@@ -633,6 +633,15 @@ int rtcAddRemoteCandidate(int pc, const char *cand, const char *mid) {
 	});
 }
 
+int rtcFinishRemoteCandidates(int pc, const char *ufrag) {
+	return wrap([&] {
+		if (!ufrag)
+			throw std::invalid_argument("Missing ICE generation");
+		getPeerConnection(pc)->finishRemoteCandidates(ufrag);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
 int rtcGetLocalDescription(int pc, char *buffer, int size) {
 	return wrap([&] {
 		auto peerConnection = getPeerConnection(pc);
