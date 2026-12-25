@@ -102,9 +102,38 @@ void checkEmptyRestart(PeerConnection &pc, Description offer) {
 		throw runtime_error("Lost end-of-candidates on an empty restart");
 }
 
-} // namespace
+void signalDescription(PeerConnection &pc, Description description, bool trickle) {
+	if (!trickle) {
+		pc.setRemoteDescription(std::move(description));
+		return;
+	}
 
-TestResult test_ice_restart() {
+	auto previous = pc.remoteDescription();
+	const auto stale = previous ? previous->iceUfrag().value() : "stale";
+	const auto ufrag = description.iceUfrag().value();
+	auto candidates = description.extractCandidates();
+	pc.setRemoteDescription(std::move(description));
+
+	try {
+		pc.finishRemoteCandidates(stale);
+		throw runtime_error("Accepted end marker for a stale ICE generation");
+	} catch (const invalid_argument &) {
+	}
+
+	for (auto &candidate : candidates)
+		pc.addRemoteCandidate(std::move(candidate));
+	pc.finishRemoteCandidates(ufrag);
+	pc.finishRemoteCandidates(ufrag);
+
+	Candidate late("candidate:late 1 UDP 1234 192.0.2.1 12345 typ host");
+	pc.addRemoteCandidate(late);
+	auto remote = pc.remoteDescription();
+	if (!remote || !remote->ended() || remote->candidates().size() != candidates.size() ||
+	    remote->hasCandidate(late))
+		throw runtime_error("Unexpected candidates after end-of-candidates");
+}
+
+TestResult runIceRestart(bool trickle) {
 	try {
 		Configuration config;
 		config.disableAutoNegotiation = true;
@@ -139,7 +168,7 @@ TestResult test_ice_restart() {
 			if (round == 1)
 				local.addCandidate(Candidate("candidate:dns 1 UDP 1234 localhost 54321 typ host"));
 
-			answerer.setRemoteDescription(local);
+			signalDescription(answerer, std::move(local), trickle);
 			if (round == 1)
 				checkRejectedRollback(answerer);
 			if (round && !answerer.remoteDescription()->ended())
@@ -151,7 +180,7 @@ TestResult test_ice_restart() {
 				throw runtime_error("DTLS role changed on restart");
 			if (answer.iceUfrag() == "pending")
 				throw runtime_error("Rolled back ICE credentials reused");
-			offerer.setRemoteDescription(answer);
+			signalDescription(offerer, std::move(answer), trickle);
 			if (round == 1)
 				checkRejectedRollback(offerer);
 
@@ -174,3 +203,9 @@ TestResult test_ice_restart() {
 		return TestResult(false, e.what());
 	}
 }
+
+} // namespace
+
+TestResult test_ice_restart() { return runIceRestart(false); }
+
+TestResult test_trickle_ice_restart() { return runIceRestart(true); }

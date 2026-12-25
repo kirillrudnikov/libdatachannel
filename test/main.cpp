@@ -28,6 +28,7 @@ TestResult test_remote_candidate_after_close();
 TestResult test_dtls_startup_after_remote_description();
 #ifdef RTC_TEST_ICE_RESTART
 TestResult test_ice_restart();
+TestResult test_trickle_ice_restart();
 #endif
 TestResult test_pem();
 TestResult test_negotiated();
@@ -110,6 +111,7 @@ static const vector<Test> tests = {
     Test("WebRTC connectivity", test_connectivity),
 #ifdef RTC_TEST_ICE_RESTART
     Test("ICE restart on an established DataChannel", test_ice_restart),
+    Test("Trickle ICE restart on an established DataChannel", test_trickle_ice_restart),
 #endif
     Test("WebRTC broken fingerprint", test_connectivity_fail_on_wrong_fingerprint),
     Test("WebRTC remote candidate after close", test_remote_candidate_after_close),
