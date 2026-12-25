@@ -80,6 +80,39 @@ MY_ON_RECV_CANDIDATE_FROM_REMOTE([&pc](std::string candidate, std::string mid) {
 });
 ```
 
+### Restart ICE on an existing UDP connection
+
+This branch pins a [libjuice revision with ICE restart support](https://github.com/kirillrudnikov/libjuice/tree/966f76d43b064ca87da87d2a51c20e38a8b6e322).
+Initialize the submodules with `git submodule update --init --recursive` and use the bundled
+libjuice backend. The restart tests use two local peers and an existing DataChannel.
+
+Once the first negotiation and gathering have completed, create an offer with fresh,
+random `iceUfrag` and `icePwd` values in `LocalDescriptionInit` (C API: `rtcSetLocalDescriptionEx`).
+Change both values. Apply the offer on the other peer and generate an answer as usual.
+For each side, wait until gathering is complete and read the full local description
+again before sending it. With automatic gathering disabled, call `gatherLocalCandidates`
+after setting the local description. Serialize negotiations and use rollback to
+discard a pending local offer. A remote restart is committed in libjuice when
+the offer is applied. Both setters reject rollback of an applied remote offer
+without changing the signaling state. Finish that negotiation with an answer.
+Check for a new ICE completion on each peer, since the
+previous route may still carry packets during negotiation.
+
+This integration targets UDP with bundled libjuice. It does not add restart support
+to libnice or ICE-TCP. The application is responsible for detecting network changes.
+A changed NAT mapping with unchanged local addresses may require a new connection.
+
+With libjuice, the initial answer to an actpass offer uses the passive DTLS role.
+This keeps the association usable when the offerer changes and the browser
+answers active. Subsequent offers still use actpass.
+
+Remote hostname candidates share four resolver workers and a queue of up to
+64 tasks per process. Each peer accepts up to eight pending lookups in the
+current batch. Excess hostname candidates are ignored. Numeric addresses bypass
+these limits. After five seconds the batch stops delaying end-of-candidates
+and late results are discarded. System DNS calls already running cannot be
+interrupted portably and can delay global cleanup.
+
 ### Observe the PeerConnection state
 
 ```cpp

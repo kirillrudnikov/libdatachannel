@@ -26,6 +26,9 @@ TestResult test_connectivity();
 TestResult test_connectivity_fail_on_wrong_fingerprint();
 TestResult test_remote_candidate_after_close();
 TestResult test_dtls_startup_after_remote_description();
+#ifdef RTC_TEST_ICE_RESTART
+TestResult test_ice_restart();
+#endif
 TestResult test_pem();
 TestResult test_negotiated();
 TestResult test_reliability();
@@ -105,6 +108,9 @@ static const vector<Test> tests = {
     Test("Certificate generation with small thread pool", test_certificate_small_thread_pool),
     Test("DTLS startup after remote description", test_dtls_startup_after_remote_description),
     Test("WebRTC connectivity", test_connectivity),
+#ifdef RTC_TEST_ICE_RESTART
+    Test("ICE restart on an established DataChannel", test_ice_restart),
+#endif
     Test("WebRTC broken fingerprint", test_connectivity_fail_on_wrong_fingerprint),
     Test("WebRTC remote candidate after close", test_remote_candidate_after_close),
     Test("pem", test_pem),

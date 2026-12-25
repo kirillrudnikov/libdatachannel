@@ -597,6 +597,10 @@ if(NOT NO_TESTS)
 
 	target_include_directories(datachannel-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 	target_link_libraries(datachannel-tests datachannel Threads::Threads)
+	if(NOT USE_NICE AND NOT USE_SYSTEM_JUICE)
+		target_sources(datachannel-tests PRIVATE test/ice_restart.cpp)
+		target_compile_definitions(datachannel-tests PRIVATE RTC_TEST_ICE_RESTART=1)
+	endif()
 
 	# Benchmark
 	if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
